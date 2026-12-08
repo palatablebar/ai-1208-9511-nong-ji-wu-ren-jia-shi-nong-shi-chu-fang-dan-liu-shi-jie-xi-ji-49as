@@ -175,6 +175,39 @@ class OutOfBoundsQuarantineService:
             default_action=RecoveryAction.DROP_PARTIAL_REBIND_VERSION,
         )
 
+    def quarantine_safety_gate(
+        self,
+        *,
+        session_id: str,
+        tractor_id: str,
+        fence_version: int,
+        fault_code: str,
+        detail: str,
+        raw_excerpt: str,
+        char_start: int,
+        char_end: int,
+        severity: QuarantineSeverity = QuarantineSeverity.BLOCK,
+        default_action: RecoveryAction = RecoveryAction.CONTINUE_NEXT_FRAME,
+    ) -> QuarantineDecision:
+        """Persist an arbiter-level safety gate block (spray withholding / session halt).
+
+        These faults count toward the consecutive-fault halt threshold just like guard
+        and mission faults, but the caller pre-checks the halted state so an already
+        halted session is recorded as a deterministic HALT_SESSION record.
+        """
+        return self._persist_fault(
+            session_id=session_id,
+            tractor_id=tractor_id,
+            fence_version=fence_version,
+            fault_code=fault_code,
+            severity=severity,
+            detail=detail,
+            raw_excerpt=raw_excerpt,
+            char_start=char_start,
+            char_end=char_end,
+            default_action=default_action,
+        )
+
     def quarantine_encoding_anomaly(
         self,
         *,

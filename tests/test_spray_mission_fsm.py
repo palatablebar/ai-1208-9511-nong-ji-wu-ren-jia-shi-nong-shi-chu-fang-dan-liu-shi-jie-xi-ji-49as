@@ -149,6 +149,26 @@ class TestSprayMissionFsm(unittest.TestCase):
         self.assertFalse(fsm.has_partial_frame())
         self.assertIn("@SPRAY", aborted[0])
 
+    def test_spray_carries_pre_spray_uturn_snapshot_for_rollback(self) -> None:
+        src = (
+            '#PLOT id="P-15" name="回滚计数田";\n'
+            '@ENTER gate=(116.3205, 39.9102);\n'
+            '@UTURN pivot=(116.321, 39.911);\n'
+            '@UTURN pivot=(116.321, 39.911);\n'
+            '@SPRAY(chem="AZX-250", rate_ml_mu=28.0) '
+            '[poly:(116.321,39.9105),(116.323,39.9105),(116.322,39.912)];\n'
+        )
+        directives, faults, fsm = _run_fsm(src, step_chars=6)
+        self.assertEqual(faults, [])
+        spray = next(d for d in directives if d.kind == DirectiveKind.SPRAY)
+        # The snapshot freezes the no-progress streak at the moment before the spray.
+        self.assertEqual(spray.pre_spray_uturns, 2)
+        # FSM provisionally clears the streak on a syntactically valid spray...
+        self.assertEqual(fsm.consecutive_uturns, 0)
+        # ...and the arbiter can re-apply it when the spray is rejected downstream.
+        fsm.restore_uturn_streak(spray.pre_spray_uturns)
+        self.assertEqual(fsm.consecutive_uturns, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

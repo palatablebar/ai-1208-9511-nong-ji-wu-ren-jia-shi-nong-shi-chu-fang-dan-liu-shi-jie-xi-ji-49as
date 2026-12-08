@@ -76,6 +76,8 @@ class ArbiterStats:
     idempotent_replays: int = 0
     quarantined: int = 0
     stale_invalidated: int = 0
+    withheld_sprays: int = 0
+    halt_blocks: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,4 +86,22 @@ class ArbiterStats:
             "idempotent_replays": self.idempotent_replays,
             "quarantined": self.quarantined,
             "stale_invalidated": self.stale_invalidated,
+            "withheld_sprays": self.withheld_sprays,
+            "halt_blocks": self.halt_blocks,
+        }
+
+
+@dataclass(frozen=True)
+class SessionSafetyState:
+    """Per-session spray-progression safety bookkeeping (bounded O(1) memory)."""
+
+    high_risk_alarms_since_spray: int = 0
+    spray_withheld_armed: bool = False
+    halted: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "high_risk_alarms_since_spray": self.high_risk_alarms_since_spray,
+            "spray_withheld_armed": self.spray_withheld_armed,
+            "halted": self.halted,
         }

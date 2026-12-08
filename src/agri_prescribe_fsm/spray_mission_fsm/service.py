@@ -116,6 +116,22 @@ class SprayMissionStateMachine:
     def current_plot_id(self) -> str:
         return self._current_plot_id
 
+    @property
+    def consecutive_uturns(self) -> int:
+        """Consecutive @UTURN frames since the last *committed* spraying progress."""
+        return self._consecutive_uturns
+
+    def restore_uturn_streak(self, count: int) -> None:
+        """Restore the no-spray-progress streak after an upstream spray rejection.
+
+        A syntactically valid @SPRAY clears the streak inside the FSM, but when the
+        safety arbiter blocks that spray (no-fly breach, redline, stale fence, or a
+        withholding gate) it never becomes real spraying progress. The coordinator
+        calls this hook so a blocked spray cannot let the next @UTURN slip past the
+        ``REPEATED_UTURN_CYCLE`` limit.
+        """
+        self._consecutive_uturns = max(0, int(count))
+
     def has_partial_frame(self) -> bool:
         return bool(self._pending_tokens)
 
@@ -323,7 +339,7 @@ class SprayMissionStateMachine:
 
         if kind == DirectiveKind.UTURN:
             if self._consecutive_uturns >= self._config.max_consecutive_uturns:
-                self._push_fault(faults, 
+                self._push_fault(faults,
                     MissionFault(
                         code=MissionFaultCode.REPEATED_UTURN_CYCLE,
                         message=(
@@ -340,7 +356,13 @@ class SprayMissionStateMachine:
                 )
                 return
             self._consecutive_uturns += 1
-        elif kind in (DirectiveKind.SPRAY, DirectiveKind.PLOT, DirectiveKind.ENTER, DirectiveKind.RETURN):
+        elif kind in (DirectiveKind.PLOT, DirectiveKind.ENTER, DirectiveKind.RETURN):
+            self._consecutive_uturns = 0
+        # SPRAY only resets the streak provisionally here; if the arbiter rejects it,
+        # coordinator.restore_uturn_streak(directive.pre_spray_uturns) re-applies the
+        # pre-spray value so blocked sprays never count as spraying progress.
+        pre_spray_uturns = self._consecutive_uturns
+        if kind == DirectiveKind.SPRAY:
             self._consecutive_uturns = 0
 
         state_before = self._state
@@ -349,7 +371,7 @@ class SprayMissionStateMachine:
             self._current_plot_id = str(fields["id"])
         self._state = state_after
 
-        self._push_directive(directives, 
+        self._push_directive(directives,
             ParsedDirective(
                 kind=kind,
                 plot_id=self._current_plot_id,
@@ -362,6 +384,7 @@ class SprayMissionStateMachine:
                 state_before=state_before,
                 state_after=state_after,
                 is_informational=kind in (DirectiveKind.PLOT, DirectiveKind.NOTE),
+                pre_spray_uturns=pre_spray_uturns,
             )
         )
 

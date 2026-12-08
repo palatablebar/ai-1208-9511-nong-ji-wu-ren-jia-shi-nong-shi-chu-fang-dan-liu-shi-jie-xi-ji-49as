@@ -27,6 +27,7 @@ from agri_prescribe_fsm.outofbounds_quarantine import (
     OutOfBoundsQuarantineService,
     QuarantineConfig,
     QuarantineDecision,
+    RecoveryAction,
 )
 from agri_prescribe_fsm.route_emit_arbiter import (
     ArbiterConfig,
@@ -35,6 +36,7 @@ from agri_prescribe_fsm.route_emit_arbiter import (
     RouteEmitArbiterService,
 )
 from agri_prescribe_fsm.spray_mission_fsm import (
+    DirectiveKind,
     FsmConfig,
     MissionFault,
     MissionState,
@@ -281,6 +283,8 @@ class PrescriptionPipelineCoordinator:
                         fault=item,
                     )
                     quarantined.append(q_dec.to_dict())
+                    if q_dec.recovery_action == RecoveryAction.HALT_SESSION:
+                        self.arbiter.mark_session_halted(session_id)
                     continue
 
                 decision = self.arbiter.arbitrate_directive(
@@ -300,18 +304,37 @@ class PrescriptionPipelineCoordinator:
                     committed_actions.append(decision)
                 elif decision.stage == EmitStage.QUARANTINED and decision.quarantine:
                     quarantined.append(decision.quarantine)
+                    # A blocked spray never constitutes spraying progress: re-apply
+                    # the FSM's no-progress uturn streak so the next @UTURN cannot
+                    # bypass REPEATED_UTURN_CYCLE on the strength of a rejected spray.
+                    if item.kind == DirectiveKind.SPRAY:
+                        pipe.fsm.restore_uturn_streak(item.pre_spray_uturns)
+                    if (
+                        decision.quarantine.get("recovery_action")
+                        == RecoveryAction.HALT_SESSION.value
+                    ):
+                        self.arbiter.mark_session_halted(session_id)
 
             if eof and self.arbiter.pending_action_count(session_id) > 0:
-                flushed = self.arbiter.flush_staged_actions(
+                staged = self.arbiter.flush_staged_actions(
                     session_id=session_id,
                     tractor_id=tractor_id,
                     bound_fence_version=bound_ver,
                 )
-                for decision in flushed:
+                for decision, staged_directive in staged:
                     if decision.approved:
                         committed_actions.append(decision)
                     elif decision.quarantine:
                         quarantined.append(decision.quarantine)
+                        if staged_directive.kind == DirectiveKind.SPRAY:
+                            pipe.fsm.restore_uturn_streak(
+                                staged_directive.pre_spray_uturns
+                            )
+                        if (
+                            decision.quarantine.get("recovery_action")
+                            == RecoveryAction.HALT_SESSION.value
+                        ):
+                            self.arbiter.mark_session_halted(session_id)
 
             snap = self.intake.snapshot_session(session_id)
             return ChunkProcessResult(
@@ -375,6 +398,10 @@ class PrescriptionPipelineCoordinator:
                 pipe.lexer.reset()
                 pipe.fsm.reset()
                 pipe.decoded_chunks.clear()
+            # A fresh fence binding is an explicit operator recovery action: clear
+            # the halt latch, high-risk alarm streak, and withholding gate.
+            self.arbiter.reset_session_safety(session_id)
+            self.quarantine.record_clean_frame(session_id)
             return snap
 
     def session_decoded_text(self, session_id: str) -> str:
@@ -397,6 +424,7 @@ class PrescriptionPipelineCoordinator:
                 "fsm_state": fsm_state,
                 "current_plot_id": plot_id,
                 "arbiter_stats": self.arbiter.stats(session_id).to_dict(),
+                "safety_state": self.arbiter.session_safety_state(session_id).to_dict(),
             }
 
     def list_committed_routes(

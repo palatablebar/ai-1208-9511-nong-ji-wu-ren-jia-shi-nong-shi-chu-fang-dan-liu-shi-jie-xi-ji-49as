@@ -92,6 +92,7 @@ class ParsedDirective:
     state_before: MissionState = MissionState.IDLE
     state_after: MissionState = MissionState.IDLE
     is_informational: bool = False
+    pre_spray_uturns: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +107,7 @@ class ParsedDirective:
             "state_before": self.state_before.value,
             "state_after": self.state_after.value,
             "is_informational": self.is_informational,
+            "pre_spray_uturns": self.pre_spray_uturns,
         }
 
 

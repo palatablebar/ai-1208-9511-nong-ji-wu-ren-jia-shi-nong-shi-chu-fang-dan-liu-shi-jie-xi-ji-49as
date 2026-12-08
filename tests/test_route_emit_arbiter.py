@@ -212,7 +212,7 @@ class TestRouteEmitArbiter(unittest.TestCase):
             session_id="s-arb", tractor_id="TR-ARB", bound_fence_version=1
         )
         self.assertEqual(len(flushed), 1)
-        self.assertEqual(flushed[0].stage, EmitStage.BUFFERED_COMMIT)
+        self.assertEqual(flushed[0][0].stage, EmitStage.BUFFERED_COMMIT)
 
     def test_arbiter_stats_track_all_commit_and_quarantine_stages(self) -> None:
         self.arbiter.arbitrate_directive(
@@ -235,6 +235,101 @@ class TestRouteEmitArbiter(unittest.TestCase):
         self.assertEqual(stats.buffered_committed, 1)
         self.assertEqual(stats.idempotent_replays, 1)
         self.assertEqual(stats.quarantined, 1)
+
+    def test_note_does_not_reset_high_risk_alarm_and_second_alarm_withholds(self) -> None:
+        note = ParsedDirective(
+            kind=DirectiveKind.NOTE,
+            plot_id="P-A1",
+            fields={"channel": "weather", "text": "备注不得清除高危告警"},
+            char_start=10,
+            char_end=40,
+            is_informational=True,
+        )
+        first = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=True, idemp="alarm-1", char_start=100),
+        )
+        self.assertEqual(first.quarantine["fault_code"], "NOFLY_ZONE_BREACH")
+        # An informational note early-emits but must not touch the alarm streak.
+        note_dec = self.arbiter.arbitrate_directive(
+            session_id="s-arb", tractor_id="TR-ARB", bound_fence_version=1, directive=note
+        )
+        self.assertEqual(note_dec.stage, EmitStage.EARLY_EMIT)
+        state = self.arbiter.session_safety_state("s-arb")
+        self.assertEqual(state.high_risk_alarms_since_spray, 1)
+        self.assertFalse(state.spray_withheld_armed)
+
+        second = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=True, idemp="alarm-2", char_start=200),
+        )
+        self.assertEqual(second.quarantine["fault_code"], "NOFLY_ZONE_BREACH")
+        self.assertTrue(self.arbiter.session_safety_state("s-arb").spray_withheld_armed)
+
+        # The next nominally safe spray is withheld before any geometry evaluation.
+        held = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=False, idemp="held-1", char_start=300),
+        )
+        self.assertEqual(held.stage, EmitStage.QUARANTINED)
+        self.assertEqual(held.quarantine["fault_code"], "SPRAY_WITHHELD_PENDING_REVIEW")
+        self.assertEqual(self.arbiter.stats("s-arb").withheld_sprays, 1)
+        self.assertEqual(len(self.wal.list_committed_routes("s-arb")), 0)
+
+    def test_halted_session_refuses_even_compliant_action_until_rebind(self) -> None:
+        self.arbiter.mark_session_halted("s-arb")
+        self.assertTrue(self.arbiter.is_session_halted("s-arb"))
+        blocked = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=False, idemp="post-halt", char_start=12),
+        )
+        self.assertFalse(blocked.approved)
+        self.assertEqual(
+            blocked.quarantine["fault_code"], "SESSION_HALT_THRESHOLD_REACHED"
+        )
+        self.assertEqual(self.arbiter.stats("s-arb").halt_blocks, 1)
+        self.assertEqual(len(self.wal.list_committed_routes("s-arb")), 0)
+
+        # Rebind clears the latch and the same compliant spray can now land.
+        self.arbiter.reset_session_safety("s-arb")
+        self.assertFalse(self.arbiter.is_session_halted("s-arb"))
+        approved = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=False, idemp="post-rebind", char_start=14),
+        )
+        self.assertEqual(approved.stage, EmitStage.BUFFERED_COMMIT)
+        self.assertEqual(len(self.wal.list_committed_routes("s-arb")), 1)
+
+    def test_single_high_risk_alarm_allows_next_safe_spray_to_commit(self) -> None:
+        bad = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=True, idemp="one-alarm", char_start=50),
+        )
+        self.assertFalse(bad.approved)
+        self.assertFalse(self.arbiter.session_safety_state("s-arb").spray_withheld_armed)
+        good = self.arbiter.arbitrate_directive(
+            session_id="s-arb",
+            tractor_id="TR-ARB",
+            bound_fence_version=1,
+            directive=_spray_directive(in_water_zone=False, idemp="resume", char_start=150),
+        )
+        self.assertEqual(good.stage, EmitStage.BUFFERED_COMMIT)
+        # A landed spray clears the alarm streak entirely.
+        self.assertEqual(
+            self.arbiter.session_safety_state("s-arb").high_risk_alarms_since_spray, 0
+        )
 
 
 if __name__ == "__main__":
