@@ -1,0 +1,35 @@
+{
+  "database": {
+    "filename": "farmland_prescriptions.sqlite3",
+    "busy_timeout_ms": 5000,
+    "wal_synchronous": "NORMAL"
+  },
+  "intake": {
+    "max_session_buffer_bytes": 65536,
+    "max_global_buffer_bytes": 1048576,
+    "compact_threshold_bytes": 4096
+  },
+  "decoder": {
+    "strip_leading_bom": true,
+    "enable_gb18030_fallback": true
+  },
+  "lexer": {
+    "max_token_chars": 4096,
+    "max_nesting_depth": 12,
+    "max_comment_depth": 8
+  },
+  "fsm": {
+    "max_directive_tokens": 512,
+    "max_consecutive_uturns": 3,
+    "min_polygon_vertices": 3
+  },
+  "guard": {
+    "default_buffer_m": 15.0,
+    "max_segment_total_ml": 50000.0
+  },
+  "http": {
+    "default_host": "0.0.0.0",
+    "default_port": 8000,
+    "max_body_bytes": 262144
+  }
+}

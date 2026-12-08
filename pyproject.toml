@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agri-prescribe-fsm"
+version = "0.1.0"
+description = "Streaming Geo-Command prescription parser and no-spray geofence guard for autonomous agricultural sprayers"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+agri-prescribe-fsm = "agri_prescribe_fsm.cli:main"
